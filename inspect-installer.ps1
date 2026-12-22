@@ -1,0 +1,48 @@
+# Looks inside a Kerosene-Installer.exe without running it: the version it says it is, and the programs in the Kerosene ZIPs it carries.
+#   ./inspect-installer.ps1 -File Kerosene-Installer.exe -Sha256 <hash> -Version 1.0.0
+param([Parameter(Mandatory)][string]$File, [Parameter(Mandatory)][string]$Sha256, [Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference = 'Stop'
+$f = Get-Item -LiteralPath $File
+$h = (Get-FileHash $f).Hash.ToLower()
+if ($h -ne $Sha256) { throw "$($f.Name) is $h, the build made $Sha256" }
+$i = $f.VersionInfo
+if ($i.ProductName -ne 'Kerosene Installer' -or $i.ProductVersion -ne $Version) { throw "the EXE says '$($i.ProductName) $($i.ProductVersion)', not Kerosene Installer $Version" }
+
+# SDL's own release of SDL3.dll isn't signed. This is 3.4.22's (SDL3-3.4.22-win32-x64.zip). A new version of it has to be added here by its hash.
+$known = @{ 'SDL3.dll' = @('6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1') }
+$programs = '.exe', '.dll', '.asi', '.sys', '.com', '.scr', '.msi', '.ocx', '.cpl', '.node'
+$tmp = Join-Path ([IO.Path]::GetTempPath()) "inspect-$PID"
+New-Item -ItemType Directory -Force $tmp | Out-Null
+$bad = @(); $seen = 0; $zips = 0
+$pe = [Reflection.PortableExecutable.PEReader]::new([IO.File]::OpenRead($f.FullName))
+try {
+  $md = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
+  $data = $pe.GetSectionData($pe.PEHeaders.CorHeader.ResourcesDirectory.RelativeVirtualAddress)
+  foreach ($r in $md.ManifestResources) {
+    $res = $md.GetManifestResource($r); $name = $md.GetString($res.Name)
+    if (-not $res.Implementation.IsNil) { $bad += "${name}: kept outside the EXE"; continue }
+    $size = $data.GetReader([int]$res.Offset, 4).ReadInt32()
+    $bytes = $data.GetReader([int]$res.Offset + 4, $size).ReadBytes($size)
+    if ($size -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) { $bad += "${name}: a program of its own" }
+    if ($size -lt 4 -or $bytes[0] -ne 0x50 -or $bytes[1] -ne 0x4B) { continue }
+    $zips++
+    $zip = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($bytes))
+    foreach ($e in $zip.Entries | Where-Object Name) {
+      $s = $e.Open(); $m = [IO.MemoryStream]::new(); $s.CopyTo($m); $s.Dispose(); $b = $m.ToArray()
+      $ext = [IO.Path]::GetExtension($e.Name)
+      $isPe = $b.Length -ge 2 -and $b[0] -eq 0x4D -and $b[1] -eq 0x5A
+      if ($b.Length -ge 2 -and $b[0] -eq 0x50 -and $b[1] -eq 0x4B) { $bad += "$name/$($e.FullName): a ZIP inside the ZIP"; continue }
+      if (-not $isPe -and $ext -notin $programs) { continue }
+      $seen++
+      $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($b)).ToLower()
+      if ($known[$e.Name] -contains $sha) { "ok   $name/$($e.FullName): known, $sha"; continue }
+      $p = Join-Path $tmp "$seen.dll"; [IO.File]::WriteAllBytes($p, $b)
+      $sig = Get-AuthenticodeSignature -LiteralPath $p
+      if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -like 'CN=Ethan Aldrich,*') { "ok   $name/$($e.FullName): signed" }
+      else { $bad += "$name/$($e.FullName): $($sig.Status), $sha" }
+    }
+  }
+} finally { $pe.Dispose(); Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+if (-not $zips) { $bad += 'no Kerosene ZIP found in the EXE' }
+if ($bad) { $bad | ForEach-Object { "NOT  $_" }; throw "$($bad.Count) not allowed inside the installer. Every program in it has to be signed here first (Kerosene's release with the signed Kerosene.asi)." }
+"$seen programs in $zips ZIPs, all signed or known"

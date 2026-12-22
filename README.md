@@ -1,6 +1,6 @@
 # kerosene-signing
 
-Builds and signs `Kerosene.asi` for [Kerosene](https://github.com/ACDevkit/Kerosene), the story mode menu by ACDevkit. Get Kerosene from its [releases](https://github.com/ACDevkit/Kerosene/releases). There is nothing to download here.
+Builds and signs `Kerosene.asi` for [Kerosene](https://github.com/ACDevkit/Kerosene), the story mode menu by ACDevkit, and `Kerosene-Installer.exe` for its [installer](https://github.com/ACDevkit/Kerosene-Installer). Get them from their own releases: [Kerosene](https://github.com/ACDevkit/Kerosene/releases), [installer](https://github.com/ACDevkit/Kerosene-Installer/releases). There is nothing to download here.
 
 ## How it works
 
@@ -10,6 +10,14 @@ Builds and signs `Kerosene.asi` for [Kerosene](https://github.com/ACDevkit/Keros
 4. A second job signs the file and never runs it.
 5. The issue is closed with the command that downloads the signed file.
 
-The signature's publisher is Ethan Aldrich, who owns the certificate. It shows the file was built here from Kerosene's public source and has not changed since.
+## The installer
 
-To check a file: `gh attestation verify Kerosene.asi -R 0x000NULL/kerosene-signing`
+The same steps, with an issue titled `sign-installer <full commit ID>` and its own [workflow](.github/workflows/sign-installer.yml). The commit has to be on the installer's `main`.
+
+The installer carries Kerosene's release ZIPs, so there is one more step. [inspect-installer.ps1](inspect-installer.ps1) opens it without running it. Every program inside has to be signed by this certificate already. The one exception is SDL's own `SDL3.dll`, which is known by its hash.
+
+## The signature
+
+The signature's publisher is Ethan Aldrich, who owns the certificate. It shows the file was built here from public source and has not changed since.
+
+To check a file: `gh attestation verify Kerosene.asi -R 0x000NULL/kerosene-signing` (or `Kerosene-Installer.exe`)

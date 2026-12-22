@@ -3,8 +3,8 @@ name: sign-installer
 # Ask with an issue titled "sign-installer <full commit ID>" (ACDevkit or the owner; anyone else's issue does nothing), or run it by hand.
 # The commit has to be on the installer's main. The installer's own code runs only in the job "build", which has no access to the
 # signing account. "inspect" and "sign" never run it.
-# The installer carries Kerosene's release ZIPs. "inspect" opens them: every program in them has to be signed by this certificate too,
-# so the signature on the outside never covers a Kerosene.asi that wasn't built here.
+# The installer carries Kerosene's release ZIPs. "inspect" opens them: every program in them has to be signed by this certificate too.
+# Kerosene.asi may be unsigned, but only in a ZIP that's published in Kerosene's own releases.
 on:
   issues:
     types: [opened]

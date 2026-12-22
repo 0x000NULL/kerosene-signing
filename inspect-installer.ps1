@@ -10,6 +10,14 @@ if ($i.ProductName -ne 'Kerosene Installer' -or $i.ProductVersion -ne $Version) 
 
 # SDL's own release of SDL3.dll isn't signed. This is 3.4.22's (SDL3-3.4.22-win32-x64.zip). A new version of it has to be added here by its hash.
 $known = @{ 'SDL3.dll' = @('6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1') }
+# Kerosene.asi may be unsigned, but only inside a ZIP that is one of its version's files on github.com/ACDevkit/Kerosene/releases.
+function Test-Released([string]$Asi, [byte[]]$Zip) {
+  $v = (Get-Item -LiteralPath $Asi).VersionInfo.ProductVersion
+  if ($v -cnotmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}(-[a-z]+)?$') { return $false }
+  $sums = Invoke-RestMethod "https://github.com/ACDevkit/Kerosene/releases/download/v$v/Kerosene-$v-SHA256SUMS.txt" -MaximumRetryCount 3 -RetryIntervalSec 5
+  $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Zip)).ToLower()
+  "$sums" -cmatch "(?m)^$sha  Kerosene-"
+}
 $programs = '.exe', '.dll', '.asi', '.sys', '.com', '.scr', '.msi', '.ocx', '.cpl', '.node'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "inspect-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -39,10 +47,11 @@ try {
       $p = Join-Path $tmp "$seen.dll"; [IO.File]::WriteAllBytes($p, $b)
       $sig = Get-AuthenticodeSignature -LiteralPath $p
       if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -like 'CN=Ethan Aldrich,*') { "ok   $name/$($e.FullName): signed" }
+      elseif ($sig.Status -eq 'NotSigned' -and $e.FullName -eq 'mods/Kerosene.asi' -and (Test-Released $p $bytes)) { "ok   $name/$($e.FullName): not signed, from Kerosene's own release, $sha" }
       else { $bad += "$name/$($e.FullName): $($sig.Status), $sha" }
     }
   }
 } finally { $pe.Dispose(); Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 if (-not $zips) { $bad += 'no Kerosene ZIP found in the EXE' }
-if ($bad) { $bad | ForEach-Object { "NOT  $_" }; throw "$($bad.Count) not allowed inside the installer. Every program in it has to be signed here first (Kerosene's release with the signed Kerosene.asi)." }
-"$seen programs in $zips ZIPs, all signed or known"
+if ($bad) { $bad | ForEach-Object { "NOT  $_" }; throw "$($bad.Count) not allowed inside the installer. Every program in it has to be signed, except the Kerosene.asi in a published Kerosene release." }
+"$seen programs in $zips ZIPs, all signed, known or from a Kerosene release"

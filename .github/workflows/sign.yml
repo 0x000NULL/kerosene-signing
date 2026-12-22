@@ -1,0 +1,151 @@
+name: sign
+# Builds Kerosene.asi from one commit of ACDevkit/Kerosene, signs it and leaves it as this run's artifact "signed".
+# Ask with an issue titled "sign <full commit ID>" (ACDevkit or the owner; anyone else's issue does nothing), or run it by hand.
+# The commit has to be on Kerosene's main, or be what its branch "signing" points to: a commit of a fork can be reached through
+# Kerosene's repo too, so its ID alone proves nothing.
+# Kerosene's own code runs only in the job "build", which has no access to the signing account. "sign" never runs it.
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'full commit ID, on main or at the head of signing in ACDevkit/Kerosene'
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: sign-${{ inputs.commit || github.event.issue.title }}
+  cancel-in-progress: false
+jobs:
+  build:
+    # user IDs, since a name can change hands: ACDevkit, 0x000NULL
+    if: github.event_name == 'workflow_dispatch' || (contains(fromJSON('[196281844, 31495706]'), github.event.issue.user.id) && startsWith(github.event.issue.title, 'sign '))
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.ask.outputs.commit }}
+      version: ${{ steps.check.outputs.version }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - name: Check the request
+        id: ask
+        shell: pwsh
+        env:
+          REQUEST: ${{ inputs.commit || github.event.issue.title }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $c = ($env:REQUEST -replace '^sign ', '').Trim()
+          if ($c -cnotmatch '^[0-9a-f]{40}$') { throw 'the title must be "sign" and a full 40-character commit ID' }
+          $head = gh api repos/ACDevkit/Kerosene/git/ref/heads/signing --jq .object.sha 2>$null
+          if ($LASTEXITCODE -or $head -ne $c) {
+            $s = gh api "repos/ACDevkit/Kerosene/compare/main...$c" --jq .status
+            if ($LASTEXITCODE -or $s -notin 'identical', 'behind') { throw "$c is not on main or at the head of signing in ACDevkit/Kerosene" }
+          }
+          "commit=$c" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ACDevkit/Kerosene
+          ref: ${{ steps.ask.outputs.commit }}
+          persist-credentials: false
+      - name: Build
+        shell: cmd
+        env:
+          CL: /MP  # every core
+        run: build.bat < nul
+      - name: Check the build
+        id: check
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path src\version.h -Pattern 'KEROSENE_VERSION_STRING\s+"([^"]+)"').Matches[0].Groups[1].Value
+          if ($v -notmatch '^[0-9A-Za-z.-]{1,40}$') { throw "version.h says '$v'" }
+          $f = Get-Item build\Kerosene.asi; $i = $f.VersionInfo
+          if ($i.ProductName -ne 'Kerosene' -or $i.ProductVersion -ne $v) { throw "Kerosene.asi says $($i.ProductName) $($i.ProductVersion), version.h says $v" }
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f))
+          foreach ($n in 'SendInput', 'PrintWindow', 'StretchBlt') { if ($text.Contains($n)) { throw "Kerosene.asi imports ${n}: it has the developer lab in it" } }
+          $h = (Get-FileHash $f).Hash.ToLower()
+          "Kerosene $v, unsigned $h"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "sha256=$h" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned
+          path: build/Kerosene.asi
+          if-no-files-found: error
+          retention-days: 7
+  sign:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 15
+    environment: release  # the signing app trusts this environment, and it only takes this repo's main branch
+    permissions:
+      contents: read
+      id-token: write  # the signing sign-in and the attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned
+          path: files
+      - name: Check it is the file the build made
+        shell: pwsh
+        env:
+          WANT: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $f = @(Get-ChildItem files -Recurse -File)
+          if ($f.Count -ne 1 -or $f[0].Name -ne 'Kerosene.asi') { throw "expected Kerosene.asi alone, got $($f.Name -join ', ')" }
+          $h = (Get-FileHash $f[0]).Hash.ToLower()
+          if ($h -ne $env:WANT) { throw "Kerosene.asi is $h, the build made $env:WANT" }
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\files\Kerosene.asi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Check the signature
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature files\Kerosene.asi
+          if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "not signed: $($s.Status) $($s.StatusMessage)" }
+          $h = (Get-FileHash files\Kerosene.asi).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\files\Kerosene.asi.sha256", "$h  Kerosene.asi`n")
+          "signed by $($s.SignerCertificate.Subject), $h"
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: files/Kerosene.asi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed
+          path: files
+          if-no-files-found: error
+          retention-days: 30
+  answer:
+    needs: [build, sign]
+    if: always() && github.event_name == 'issues' && needs.build.result != 'skipped'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          N: ${{ github.event.issue.number }}
+          OK: ${{ needs.sign.result == 'success' }}
+          RUN: ${{ github.run_id }}
+        run: |
+          if [ "$OK" = true ]; then
+            gh issue close "$N" --comment "Signed. Get it with: gh run download $RUN -R $GH_REPO -n signed"
+          else
+            gh issue close "$N" --reason "not planned" --comment "Not signed. The reason is in https://github.com/$GH_REPO/actions/runs/$RUN"
+          fi

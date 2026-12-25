@@ -14,9 +14,10 @@ Builds and signs `Kerosene.asi` for [Kerosene](https://github.com/ACDevkit/Keros
 
 The same steps, with an issue titled `sign-installer <full commit ID>` and its own [workflow](.github/workflows/sign-installer.yml). The commit has to be on the installer's `main`.
 
-The installer carries Kerosene's release ZIPs, so there is one more step. [inspect-installer.ps1](inspect-installer.ps1) opens it without running it. Every program inside has to be signed by this certificate already, with two exceptions:
+The installer carries Kerosene's release ZIPs, so there is one more step. [inspect-installer.ps1](inspect-installer.ps1) opens it without running it. Every program inside has to be signed by this certificate already, with three exceptions:
 
 - SDL's own `SDL3.dll`, which is known by its hash.
+- Microsoft's `Microsoft.Web.WebView2.Core.dll` and `WebView2Loader.dll`, which draw the installer's window. They are known by their hashes too.
 - `Kerosene.asi`, when the ZIP it is in is the one published in Kerosene's own releases. The signature on the installer does not cover it: check its [SHA256SUMS](https://github.com/ACDevkit/Kerosene/releases) instead.
 
 ## The signature

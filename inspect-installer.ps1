@@ -9,7 +9,12 @@ $i = $f.VersionInfo
 if ($i.ProductName -ne 'Kerosene Installer' -or $i.ProductVersion -ne $Version) { throw "the EXE says '$($i.ProductName) $($i.ProductVersion)', not Kerosene Installer $Version" }
 
 # SDL's own release of SDL3.dll isn't signed. This is 3.4.22's (SDL3-3.4.22-win32-x64.zip). A new version of it has to be added here by its hash.
-$known = @{ 'SDL3.dll' = @('6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1') }
+# The two WebView2 files draw the installer's window. They're Microsoft's, from the NuGet package Microsoft.Web.WebView2 1.0.4370.26.
+$known = @{
+  'SDL3.dll' = @('6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1')
+  'Microsoft.Web.WebView2.Core.dll' = @('43319abb99f77a74cc7e05c987e8e3dc9029bfd95bb2bbb9eef61c4976998313')
+  'WebView2Loader.dll' = @('37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231bfd1d')
+}
 # Kerosene.asi may be unsigned, but only inside a ZIP that is one of its version's files on github.com/ACDevkit/Kerosene/releases.
 function Test-Released([string]$Asi, [byte[]]$Zip) {
   $v = (Get-Item -LiteralPath $Asi).VersionInfo.ProductVersion
@@ -31,7 +36,12 @@ try {
     if (-not $res.Implementation.IsNil) { $bad += "${name}: kept outside the EXE"; continue }
     $size = $data.GetReader([int]$res.Offset, 4).ReadInt32()
     $bytes = $data.GetReader([int]$res.Offset + 4, $size).ReadBytes($size)
-    if ($size -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) { $bad += "${name}: a program of its own" }
+    if ($size -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) {
+      # The resource's name can have the project's name in front, so only the hash counts here
+      $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLower()
+      if (($known.Values | ForEach-Object { $_ }) -contains $sha) { "ok   ${name}: known, $sha" } else { $bad += "${name}: a program of its own, $sha" }
+      continue
+    }
     if ($size -lt 4 -or $bytes[0] -ne 0x50 -or $bytes[1] -ne 0x4B) { continue }
     $zips++
     $zip = [IO.Compression.ZipArchive]::new([IO.MemoryStream]::new($bytes))
